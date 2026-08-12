@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Diagnostic Firestore</title>
+<style>
+  body { font-family: Arial, sans-serif; max-width: 700px; margin: 0 auto; padding: 20px; background:#F7F8FA; color:#1F3864; }
+  h1 { font-size: 20px; }
+  .test { background:#FFFFFF; border:2px solid #8592B0; border-radius:12px; padding:16px; margin-bottom:14px; }
+  .test-title { font-weight:800; margin-bottom:8px; }
+  .status { display:inline-block; padding:4px 10px; border-radius:999px; font-size:13px; font-weight:700; margin-bottom:8px; }
+  .status.pending { background:#EEE; color:#666; }
+  .status.ok { background:#E4F3EA; color:#277649; }
+  .status.fail { background:#FBE5E2; color:#C0392B; }
+  pre { background:#F0F2F5; padding:10px; border-radius:8px; font-size:12px; overflow-x:auto; white-space:pre-wrap; word-break:break-word; }
+  .summary { background:#1F3864; color:#FFFFFF; padding:16px; border-radius:12px; margin-top:20px; font-weight:700; text-align:center; }
+  button { font-family:inherit; font-size:15px; font-weight:700; color:#FFFFFF; background:#1F3864; border:none; border-radius:10px; padding:12px 20px; cursor:pointer; }
+</style>
+</head>
+<body>
+
+<h1>🔍 Diagnostic Firestore</h1>
+<p>Cette page teste la connexion à Firestore à plusieurs niveaux, pour identifier précisément où ça bloque. Lancez-la sur l'appareil qui pose problème (ici, le téléphone), avec la même connexion internet que d'habitude.</p>
+<button id="runBtn" type="button">Lancer le diagnostic</button>
+
+<div id="results" style="margin-top:20px;"></div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+import { getFirestore, doc, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyCOMITn8IIbp6HFDIsmVp2yJkq5FG7MdUk",
+  authDomain: "boite-outils-apprendre.firebaseapp.com",
+  projectId: "boite-outils-apprendre",
+  storageBucket: "boite-outils-apprendre.firebasestorage.app",
+  messagingSenderId: "410422833113",
+  appId: "1:410422833113:web:cc718e2fb4312dc17ab3c8"
+};
+
+const results = document.getElementById('results');
+
+function addTest(id, title) {
+  const div = document.createElement('div');
+  div.className = 'test';
+  div.innerHTML = `<div class="test-title">${title}</div><span class="status pending" id="status-${id}">En attente...</span><div id="detail-${id}"></div>`;
+  results.appendChild(div);
+  return {
+    ok(msg) {
+      const s = document.getElementById(`status-${id}`);
+      s.textContent = '✅ OK'; s.className = 'status ok';
+      if (msg) document.getElementById(`detail-${id}`).innerHTML = `<pre>${msg}</pre>`;
+    },
+    fail(msg) {
+      const s = document.getElementById(`status-${id}`);
+      s.textContent = '❌ ÉCHEC'; s.className = 'status fail';
+      document.getElementById(`detail-${id}`).innerHTML = `<pre>${msg}</pre>`;
+    }
+  };
+}
+
+document.getElementById('runBtn').addEventListener('click', async () => {
+  document.getElementById('runBtn').disabled = true;
+  results.innerHTML = '';
+  const outcomes = {};
+
+  // Test 1 : etat reseau de base du navigateur
+  const t1 = addTest('network', '1. Connexion internet du navigateur');
+  if (navigator.onLine) {
+    t1.ok(`navigator.onLine = true\nUser-Agent : ${navigator.userAgent}`);
+    outcomes.network = true;
+  } else {
+    t1.fail('navigator.onLine = false : le navigateur signale une absence de connexion internet.');
+    outcomes.network = false;
+  }
+
+  // Test 2 : Firebase Auth (dont on sait deja qu'il fonctionne habituellement)
+  const t2 = addTest('auth', '2. Firebase Auth (connexion au compte)');
+  let app, auth;
+  try {
+    app = initializeApp(firebaseConfig, 'diag-app-' + Date.now());
+    auth = getAuth(app);
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Délai dépassé (10s) sans réponse de Firebase Auth.')), 10000);
+      onAuthStateChanged(auth, (user) => {
+        clearTimeout(timeout);
+        resolve(user);
+      }, (err) => { clearTimeout(timeout); reject(err); });
+    });
+    t2.ok('Firebase Auth a répondu correctement (le service est joignable).');
+    outcomes.auth = true;
+  } catch (e) {
+    t2.fail(`${e.code || ''} ${e.message || e}`);
+    outcomes.auth = false;
+  }
+
+  // Test 3 : requete REST directe vers Firestore, sans passer par le SDK
+  const t3 = addTest('rest', '3. Requête REST directe (sans SDK)');
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/diag_test/ping?key=${firebaseConfig.apiKey}`;
+    const resp = await fetch(url, { method: 'GET' });
+    const bodyText = await resp.text();
+    if (resp.ok || resp.status === 404) {
+      // 404 = base jointe mais document absent, c'est normal et signe que Firestore repond
+      t3.ok(`Code HTTP : ${resp.status}\nRéponse : ${bodyText.slice(0, 300)}`);
+      outcomes.rest = true;
+    } else {
+      t3.fail(`Code HTTP : ${resp.status}\nRéponse : ${bodyText.slice(0, 500)}`);
+      outcomes.rest = false;
+    }
+  } catch (e) {
+    t3.fail(`Erreur réseau directe : ${e.message || e}\n\nCeci suggère un blocage réseau (pare-feu, bloqueur de publicité, réseau d'établissement) plutôt qu'un problème de configuration Firebase.`);
+    outcomes.rest = false;
+  }
+
+  // Test 4 : SDK Firestore, ecriture
+  const t4 = addTest('write', '4. Firestore SDK — écriture d\'un document test');
+  let db;
+  try {
+    db = getFirestore(app);
+    const ref = doc(db, 'diag_test', 'ping-' + Date.now());
+    const writePromise = setDoc(ref, { test: true, ts: new Date().toISOString(), ua: navigator.userAgent.slice(0, 100) });
+    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Délai dépassé (10s) sans réponse en écriture.')), 10000));
+    await Promise.race([writePromise, timeoutPromise]);
+    t4.ok('Document écrit avec succès dans Firestore.');
+    outcomes.write = true;
+  } catch (e) {
+    t4.fail(`${e.code || ''} ${e.message || e}`);
+    outcomes.write = false;
+  }
+
+  // Test 5 : SDK Firestore, lecture
+  const t5 = addTest('read', '5. Firestore SDK — lecture d\'un document');
+  try {
+    const ref = doc(db, 'diag_test', 'ping-check');
+    const readPromise = getDoc(ref);
+    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Délai dépassé (10s) sans réponse en lecture.')), 10000));
+    const snap = await Promise.race([readPromise, timeoutPromise]);
+    t5.ok(`Lecture réussie. Document existant : ${snap.exists()}`);
+    outcomes.read = true;
+  } catch (e) {
+    t5.fail(`${e.code || ''} ${e.message || e}`);
+    outcomes.read = false;
+  }
+
+  // Resume
+  const summary = document.createElement('div');
+  summary.className = 'summary';
+  const allOk = Object.values(outcomes).every(Boolean);
+  if (allOk) {
+    summary.textContent = '✅ Tous les tests passent : Firestore fonctionne correctement sur cet appareil.';
+  } else if (!outcomes.network) {
+    summary.textContent = '⚠️ Pas de connexion internet détectée. Vérifiez le réseau puis réessayez.';
+  } else if (outcomes.auth && !outcomes.rest) {
+    summary.textContent = '⚠️ Auth fonctionne mais pas la requête REST directe : probable blocage réseau spécifique à Firestore (pare-feu, DNS, ou réseau restrictif) plutôt qu\'un souci de configuration.';
+  } else if (outcomes.rest && !outcomes.write) {
+    summary.textContent = '⚠️ Firestore répond en REST mais pas via le SDK : possible souci de règles de sécurité, ou base Firestore non initialisée côté console.';
+  } else if (!outcomes.auth) {
+    summary.textContent = '⚠️ Même Firebase Auth échoue ici : probablement un blocage réseau général vers les serveurs Google/Firebase sur cet appareil ou ce réseau.';
+  } else {
+    summary.textContent = '⚠️ Certains tests échouent. Regardez le détail de chaque test ci-dessus pour cibler la cause.';
+  }
+  results.appendChild(summary);
+
+  document.getElementById('runBtn').disabled = false;
+  document.getElementById('runBtn').textContent = 'Relancer le diagnostic';
+});
+</script>
+
+</body>
+</html>
